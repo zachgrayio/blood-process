@@ -1,0 +1,46 @@
+namespace process
+
+test "CPU deltas require a stable process identity and monotone counters" {
+    let a = Sample { pid: 12, birth: 55, user_ns: 1, kernel_ns: 5, resident_bytes: 64 }
+    let b = a
+    b.user_ns += 10
+    b.kernel_ns += 3
+    assert b.cpu_since(a) == .Some(13) && a.cpu_since(b) is .None
+    b.birth += 1
+    assert b.cpu_since(a) is .None
+    b.birth = a.birth
+    b.pid += 1
+    assert b.cpu_since(a) is .None
+}
+
+test "sample current process and reject zero" {
+    provide { Accounting } {
+        let pid = std.os.current_pid()
+        assert sample(0) is .None
+        assert sample(pid) is .Some(a) && sample(pid) is .Some(b) && b.cpu_since(a) is .Some(_)
+    }
+}
+
+test "wait returns the actual exit status" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess } {
+        let c = std.sys.command("sh")
+        c.args = ["-c", "exit 23"]
+        let job = start(c)?
+        let status = wait(move job)?
+        assert status is .Code { code: 23 }
+    }
+}
+
+test "abort reaps the owned direct child" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess, Accounting } {
+        let c = std.sys.command("sleep")
+        c.args = ["600"]
+        let job = start(c)?
+        let id = job.pid()
+        let before = sample(id)
+        abort(move job)
+        assert before is .Some(_) && sample(id) is .None
+    }
+}

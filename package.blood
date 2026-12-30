@@ -1,0 +1,11 @@
+Package {
+    name: "process"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    caps: [.Process]
+    ffi: Ffi {
+        symbols: ["bproc_sample"]
+        common: Link { c_sources: ["usage.c"] }
+        windows: Link { libs: ["psapi", "kernel32"] }
+    }
+}

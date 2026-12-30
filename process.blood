@@ -1,0 +1,56 @@
+namespace process
+
+@repr(C)
+@derive(Copy)
+priv struct Raw { priv birth: u64 = 0, priv user: u64 = 0, priv kernel: u64 = 0, priv rss: u64 = 0 }
+
+pub shareable extern service Accounting {
+    priv fn query(pid: u32, mut result: Raw) -> i32 = "bproc_sample"
+}
+
+@derive(Copy, Show, Eq)
+pub struct Sample {
+    pub pid: u32
+    pub birth: u64
+    pub user_ns: u64
+    pub kernel_ns: u64
+    pub resident_bytes: u64
+}
+
+/// An unavailable process, insufficient permissions, or an unsupported OS
+/// returns None. This snapshot is not an ownership or permission check.
+pub fn sample(pid: u32) -> Option<Sample> needs { Accounting } {
+    let r = Raw {}
+    if pid == 0 || Accounting.query(pid, mut r) != 1 { return .None }
+    .Some(Sample { pid, birth: r.birth, user_ns: r.user, kernel_ns: r.kernel, resident_bytes: r.rss })
+}
+
+/// CPU nanoseconds between two observations of the same process.
+pub fn Sample.cpu_since(s: Sample, prior: Sample) -> Option<u64> {
+    if prior.pid != s.pid || prior.birth != s.birth || prior.user_ns > s.user_ns || prior.kernel_ns > s.kernel_ns { return .None }
+    .Some((s.user_ns - prior.user_ns).saturating_add(s.kernel_ns - prior.kernel_ns))
+}
+
+/// An owned noninteractive command. Consume exactly once with wait or abort.
+pub linear struct Job { priv child: std.sys.IoChild }
+
+/// Uses stock Blood group/job ownership. Output is inherited, not buffered.
+pub fn start(cmd: std.sys.Command) -> Job needs { std.sys.Process } fails { std.sys.IoError } {
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    Job { child: std.sys.spawn_io(cmd, opts)? }
+}
+
+pub fn Job.pid(job: Job) -> u32 { job.child.pid() }
+pub fn Job.poll(mut job: Job, wait_ns: u64 = 0) -> Option<std.sys.Exit> fails { std.sys.IoError } {
+    if wait_ns == 0 { job.child.try_wait()? } else { job.child.wait_within(wait_ns)? }
+}
+
+pub fn wait(move job: Job) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError } {
+    let Job { child } = move job
+    child.wait()?
+}
+
+pub fn abort(move job: Job) needs { std.sys.Process } {
+    let Job { child } = move job
+    child.abort()
+}

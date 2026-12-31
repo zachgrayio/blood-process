@@ -36,7 +36,8 @@ int32_t bproc_sample(uint32_t pid, usage *result) {
     struct proc_taskallinfo state;
     mach_timebase_info_data_t timebase;
     if (pid > INT32_MAX || proc_pidinfo((int)pid, PROC_PIDTASKALLINFO, 0,
-        &state, sizeof state) != sizeof state || mach_timebase_info(&timebase)) return 0;
+        &state, sizeof state) != sizeof state || mach_timebase_info(&timebase) ||
+        timebase.denom == 0) return 0;
     result->birth = state.pbsd.pbi_start_tvsec * 1000000ull + state.pbsd.pbi_start_tvusec;
     result->user_ns = (__uint128_t)state.ptinfo.pti_total_user * timebase.numer / timebase.denom;
     result->kernel_ns = (__uint128_t)state.ptinfo.pti_total_system * timebase.numer / timebase.denom;
@@ -44,6 +45,7 @@ int32_t bproc_sample(uint32_t pid, usage *result) {
     return 1;
 }
 #elif defined(__linux__)
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,17 +68,23 @@ int32_t bproc_sample(uint32_t pid, usage *result) {
     p += 2;
     long hz = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
     if (hz <= 0 || page <= 0) return 0;
+    uint64_t hz_u = (uint64_t)hz;
+    uint64_t page_u = (uint64_t)page;
     for (int field = 3; field <= 24; ++field) {
         char *stop = strchr(p, ' ');
         if (!stop || stop == p) return 0;
         if (field == 14 || field == 15 || field == 22 || field == 24) {
             char *end;
+            errno = 0;
             uint64_t v = strtoull(p, &end, 10);
-            if (end != stop || *p == '-') return 0;
-            if (field == 14) result->user_ns = ns(v, hz);
-            if (field == 15) result->kernel_ns = ns(v, hz);
+            if (errno == ERANGE || end != stop || *p == '-') return 0;
+            if (field == 14) result->user_ns = ns(v, hz_u);
+            if (field == 15) result->kernel_ns = ns(v, hz_u);
             if (field == 22) result->birth = v;
-            if (field == 24) result->resident_bytes = v * (uint64_t)page;
+            if (field == 24) {
+                if (v > UINT64_MAX / page_u) return 0;
+                result->resident_bytes = v * page_u;
+            }
         }
         p = stop + 1;
     }

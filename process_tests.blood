@@ -44,3 +44,18 @@ test "abort reaps the owned direct child" {
         assert before is .Some(_) && sample(id) is .None
     }
 }
+
+test "poll supports nonblocking checks and bounded waits before wait consumes the job" {
+    if std.os.target() is .Windows { return }
+    provide { std.sys.SystemProcess } {
+        let c = std.sys.command("sh")
+        c.args = ["-c", "sleep 0.05; exit 7"]
+        let job = start(c)?
+        let first = try job.poll(0)
+        let polled = try job.poll(500_000_000)
+        let status = wait(move job)?
+        assert first is .Ok(_)
+        assert polled is .Ok(.Some(.Code { code: 7 }))
+        assert status is .Code { code: 7 }
+    }
+}
